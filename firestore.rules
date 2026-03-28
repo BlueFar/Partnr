@@ -1,0 +1,213 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Users can read basic profile info of any user, but only access their own full document
+    match /users/{userId} {
+      allow read: if request.auth != null; // Allow authenticated users to read any user's basic profile info
+      
+      // Allow profile creation with validation
+      allow create: if request.auth != null 
+        && request.auth.uid == userId
+        && resource == null
+        && isValidUserDocument(request.resource.data);
+      
+      // Allow profile updates with validation
+      allow update: if request.auth != null 
+        && request.auth.uid == userId
+        && isValidUserDocument(request.resource.data)
+        && isValidProfileUpdate(resource.data, request.resource.data);
+    }
+
+    // Validation functions for user data security
+    function isValidUserDocument(data) {
+      return data.keys().hasAll(['email', 'displayName']) &&
+             data.keys().hasOnly(['email', 'displayName', 'profile_details', 'social_links', 'created_at', 'updated_at']) &&
+             isValidEmail(data.email) &&
+             isValidDisplayName(data.displayName) &&
+             (!data.keys().hasAny(['profile_details']) || isValidProfileDetails(data.profile_details)) &&
+             (!data.keys().hasAny(['social_links']) || isValidSocialLinks(data.social_links));
+    }
+    
+    function isValidProfileDetails(profile) {
+      return profile.keys().hasOnly(['bio', 'website']) &&
+             (!profile.keys().hasAny(['bio']) || isValidBio(profile.bio)) &&
+             (!profile.keys().hasAny(['website']) || isValidWebsite(profile.website));
+    }
+    
+    function isValidSocialLinks(social) {
+      return social.keys().hasOnly(['discord', 'x', 'telegram']) &&
+             (!social.keys().hasAny(['discord']) || isValidUrl(social.discord)) &&
+             (!social.keys().hasAny(['x']) || isValidUrl(social.x)) &&
+             (!social.keys().hasAny(['telegram']) || isValidUrl(social.telegram));
+    }
+    
+    function isValidEmail(email) {
+      return email is string && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+    
+    function isValidDisplayName(name) {
+      return name is string && name.size() >= 2 && name.size() <= 50;
+    }
+    
+    function isValidBio(bio) {
+      return bio is string && bio.size() <= 1000;
+    }
+    
+    function isValidWebsite(url) {
+      return url is string && url.matches('^https?://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}.*$') && url.size() <= 200;
+    }
+    
+    function isValidUrl(url) {
+      return url is string && url.matches('^https?://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}.*$') && url.size() <= 200;
+    }
+    
+    function isValidProfileUpdate(existingData, newData) {
+      // Prevent modification of critical fields during updates
+      return (!existingData.keys().hasAny(['email']) || existingData.email == newData.email) &&
+             (!existingData.keys().hasAny(['created_at']) || existingData.created_at == newData.created_at);
+    }
+
+    // Moderator collections - strict security rules
+    
+    // Moderator invitations - Only accessible via Cloud Functions
+    match /moderatorInvitations/{invitationId} {
+      allow read, write: if false; // Only Cloud Functions can access
+    }
+    
+    // Moderators - Read-only access for project leads
+    match /moderators/{moderatorId} {
+      // Project leads can read moderators in their project
+      allow read: if request.auth != null 
+        && isProjectLead(request.auth.uid, resource.data.projectId);
+      
+      // Only Cloud Functions can write
+      allow create, update, delete: if false;
+    }
+    
+    // Moderator passwords - Completely restricted
+    match /moderatorPasswords/{moderatorId} {
+      allow read, write: if false; // Only Cloud Functions can access
+    }
+    
+    // Moderator logs - Read access for project leads and moderators
+    match /moderatorLogs/{logId} {
+      // Project leads can read all logs for their project
+      allow read: if request.auth != null 
+        && isProjectLead(request.auth.uid, resource.data.projectId);
+      
+      // Moderators can read their own logs
+      allow read: if request.auth != null 
+        && resource.data.moderatorId == request.auth.uid;
+      
+      // Only Cloud Functions can write
+      allow create, update, delete: if false;
+    }
+    
+    // Rate limiting data - Completely restricted
+    match /rateLimits/{limitId} {
+      allow read, write: if false; // Only Cloud Functions can access
+    }
+    
+    // Helper functions for moderator access control
+    function isProjectLead(userId, projectId) {
+      // In a real implementation, check user role from users collection
+      // For now, simplified check
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+    
+    function isModerator(userId, projectId) {
+      // Check if user is an active moderator for the project
+      return exists(/databases/$(database)/documents/moderators/$(userId)) &&
+             get(/databases/$(database)/documents/moderators/$(userId)).data.projectId == projectId &&
+             get(/databases/$(database)/documents/moderators/$(userId)).data.isActive == true;
+    }
+    
+    function isValidModeratorData(data) {
+      return data.keys().hasAll(['email', 'projectId', 'permissions', 'isActive']) &&
+             data.keys().hasOnly(['email', 'displayName', 'projectId', 'permissions', 'isActive', 'invitedAt', 'activatedAt', 'invitedBy', 'lastLoginAt']) &&
+             isValidEmail(data.email) &&
+             isValidPermissions(data.permissions);
+    }
+    
+    function isValidPermissions(permissions) {
+      return permissions.keys().hasAll(['canEditAccountSettings', 'canEditPrivacySettings']) &&
+             permissions.keys().hasOnly(['canEditAccountSettings', 'canEditPrivacySettings']) &&
+             permissions.canEditAccountSettings is bool &&
+             permissions.canEditPrivacySettings is bool;
+    }
+
+    // Posts collection - Users can CRUD their own posts
+    match /posts/{postId} {
+      // Users can read their own posts AND all active posts for Explore page
+      allow read: if request.auth != null && (
+        request.auth.uid == resource.data.creator_id || 
+        resource.data.status == 'active'
+      );
+      
+      // Users can create posts with validation
+      allow create: if request.auth != null 
+        && request.auth.uid == request.resource.data.creator_id
+        && isValidPostDocument(request.resource.data);
+      
+      // Users can update their own posts with validation
+      allow update: if request.auth != null 
+        && request.auth.uid == resource.data.creator_id
+        && request.auth.uid == request.resource.data.creator_id
+        && isValidPostDocument(request.resource.data)
+        && isValidPostUpdate(resource.data, request.resource.data);
+        
+      // Users can delete their own posts
+      allow delete: if request.auth != null && request.auth.uid == resource.data.creator_id;
+    }
+
+    // Validation functions for post data security
+    function isValidPostDocument(data) {
+      return data.keys().hasAll(['creator_id', 'title', 'quick_pitch', 'full_details', 'partnership_type', 'status']) &&
+             data.keys().hasOnly(['creator_id', 'title', 'quick_pitch', 'full_details', 'partnership_type', 'status', 'created_at', 'updated_at', 'proposal_count', 'banner_image', 'project_type_tags', 'blockchain_tags']) &&
+             data.creator_id is string &&
+             isValidTitle(data.title) &&
+             isValidQuickPitch(data.quick_pitch) &&
+             isValidFullDetails(data.full_details) &&
+             isValidPartnershipType(data.partnership_type) &&
+             isValidStatus(data.status) &&
+             (!data.keys().hasAny(['proposal_count']) || data.proposal_count is int);
+    }
+    
+    function isValidTitle(title) {
+      return title is string && title.size() >= 1 && title.size() <= 100;
+    }
+    
+    function isValidQuickPitch(pitch) {
+      return pitch is string && pitch.size() >= 1 && pitch.size() <= 280;
+    }
+    
+    function isValidFullDetails(details) {
+      return details is string && details.size() >= 1 && details.size() <= 50000;
+    }
+    
+    function isValidPartnershipType(type) {
+      return type is string && type in [
+        'ecosystem-seeker', 'ecosystem-provider', 'infrastructure-seeker', 
+        'infrastructure-provider', 'security-seeker', 'security-provider',
+        'funding-seeker', 'funding-provider', 'launchpad-seeker', 
+        'launchpad-provider', 'ama-host', 'ama-guest', 'game-night',
+        'cross-promotion', 'giveaway', 'airdrop'
+      ];
+    }
+    
+    function isValidStatus(status) {
+      return status is string && status in ['active', 'ended'];
+    }
+    
+    function isValidPostUpdate(existingData, newData) {
+      // Prevent modification of critical fields during updates
+      return existingData.creator_id == newData.creator_id &&
+             (!existingData.keys().hasAny(['created_at']) || existingData.created_at == newData.created_at);
+    }
+
+    // Deny all other access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,19 @@
+schema: 1
+story: '1.1'
+story_title: 'Project Scaffolding & Initial Setup'
+gate: FAIL
+status_reason: 'Critical issues remain unresolved. The project structure does not align with the architecture, and there are no tests.'
+reviewer: 'Quinn (Test Architect)'
+updated: '2025-08-20T20:00:00Z'
+
+waiver: { active: false }
+
+top_issues:
+  - id: "STR-001"
+    severity: high
+    finding: "Project structure in `web/src` does not align with `front-end-architecture.md`."
+    suggested_action: "Correct the front-end project structure to align with `docs/architecture/front-end-architecture.md`. This includes removing the `/pages` directory and ensuring all specified directories (`/app`, `/components`, `/lib`, `/store`, `/styles`, `/types`) are present and correctly used."
+  - id: "TEST-001"
+    severity: high
+    finding: "No test files were found in the `web` directory."
+    suggested_action: "Implement unit tests for the scaffolded components and pages, as per the `docs/architecture/test-strategy.md`."
